@@ -1,0 +1,214 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private citizen profile, language preference, and self-reported eligibility attributes owned strictly by the signed-in user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Citizen display name.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified account email address.",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "description": "Selected UI and AI assistant language.",
+          "enum": ["en", "te", "hi"]
+        },
+        "age": {
+          "type": "number",
+          "description": "Self-reported age in years."
+        },
+        "annualIncome": {
+          "type": "number",
+          "description": "Self-reported annual household income in INR."
+        },
+        "education": {
+          "type": "string",
+          "description": "Highest education level.",
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "description": "Self-reported social category (e.g., General, OBC, SC, ST, EWS).",
+          "maxLength": 60
+        },
+        "state": {
+          "type": "string",
+          "description": "State or Union Territory of residence.",
+          "maxLength": 80
+        },
+        "occupation": {
+          "type": "string",
+          "description": "Primary occupation or status.",
+          "maxLength": 80
+        },
+        "gender": {
+          "type": "string",
+          "description": "Self-reported gender.",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "email", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "SavedScheme": {
+      "title": "SavedScheme",
+      "description": "A bookmarked demonstration scheme saved inside a user's private collection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemeId": {
+          "type": "string",
+          "description": "Identifier of the demonstration scheme.",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemeTitle": {
+          "type": "string",
+          "description": "Display title of the saved scheme.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "description": "Scheme category key.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "eligibilityResult": {
+          "type": "string",
+          "description": "Latest self-check eligibility result.",
+          "enum": ["eligible", "potentially_eligible", "not_eligible", "unchecked"]
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when bookmarked."
+        }
+      },
+      "required": ["ownerId", "schemeId", "schemeTitle", "category", "eligibilityResult", "savedAt"]
+    },
+    "ApplicationRecord": {
+      "title": "ApplicationRecord",
+      "description": "A citizen's tracked scheme application record with status updates.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemeId": {
+          "type": "string",
+          "description": "Identifier of the demonstration scheme.",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemeTitle": {
+          "type": "string",
+          "description": "Display title of the scheme.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "description": "Scheme category key.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "description": "Current application tracking status.",
+          "enum": ["not_started", "applied", "under_review", "approved", "rejected"]
+        },
+        "eligibilityStatus": {
+          "type": "string",
+          "description": "Self-check eligibility indicator when saved.",
+          "enum": ["eligible", "potentially_eligible", "not_eligible", "unchecked"]
+        },
+        "notes": {
+          "type": "string",
+          "description": "Personal notes for documents or next steps.",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "referenceNumber": {
+          "type": "string",
+          "description": "Optional user-recorded portal reference ID.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "schemeId",
+        "schemeTitle",
+        "category",
+        "status",
+        "eligibilityStatus",
+        "notes",
+        "referenceNumber",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only citizen profile and eligibility preferences."
+    },
+    "/users/{userId}/savedSchemes/{schemeId}": {
+      "schema": { "$ref": "#/entities/SavedScheme" },
+      "description": "Owner-only bookmarked demonstration schemes."
+    },
+    "/users/{userId}/applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/ApplicationRecord" },
+      "description": "Owner-only tracked application records and statuses."
+    }
+  }
+}

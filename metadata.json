@@ -1,0 +1,6 @@
+{
+  "name": "GOVCONNECT AI – AI Opportunity Navigator",
+  "description": "Multilingual government services navigator featuring AI-powered scheme discovery, interactive eligibility checks, voice input, and persistent application tracking.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

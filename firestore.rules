@@ -1,0 +1,289 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Reusable Hardened Primitives ----
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidLanguage(lang) {
+      return lang is string && lang in ['en', 'te', 'hi'];
+    }
+
+    function isValidEligibility(val) {
+      return val is string && val in ['eligible', 'potentially_eligible', 'not_eligible', 'unchecked'];
+    }
+
+    function isValidAppStatus(val) {
+      return val is string && val in ['not_started', 'applied', 'under_review', 'approved', 'rejected'];
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) || ((data[field] is int || data[field] is float) && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'preferredLanguage',
+          'age',
+          'annualIncome',
+          'education',
+          'category',
+          'state',
+          'occupation',
+          'gender',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && data.email is string
+        && data.email.size() <= 160
+        && isValidLanguage(data.preferredLanguage)
+        && isOptionalNumberRange(data, 'age', 0, 120)
+        && isOptionalNumberRange(data, 'annualIncome', 0, 100000000)
+        && isOptionalString(data, 'education', 80)
+        && isOptionalString(data, 'category', 60)
+        && isOptionalString(data, 'state', 80)
+        && isOptionalString(data, 'occupation', 80)
+        && isOptionalString(data, 'gender', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedScheme(data, userId, schemeId) {
+      return data.keys().hasAll(['ownerId', 'schemeId', 'schemeTitle', 'category', 'eligibilityResult', 'savedAt'])
+        && data.keys().hasOnly(['ownerId', 'schemeId', 'schemeTitle', 'category', 'eligibilityResult', 'savedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.schemeId is string
+        && data.schemeId.size() >= 1
+        && data.schemeId.size() <= 80
+        && data.schemeId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.schemeId == schemeId
+        && data.schemeTitle is string
+        && data.schemeTitle.size() >= 1
+        && data.schemeTitle.size() <= 160
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 60
+        && isValidEligibility(data.eligibilityResult)
+        && data.savedAt is timestamp;
+    }
+
+    function isValidApplication(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'schemeId',
+          'schemeTitle',
+          'category',
+          'status',
+          'eligibilityStatus',
+          'notes',
+          'referenceNumber',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'schemeId',
+          'schemeTitle',
+          'category',
+          'status',
+          'eligibilityStatus',
+          'notes',
+          'referenceNumber',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.schemeId is string
+        && data.schemeId.size() >= 1
+        && data.schemeId.size() <= 80
+        && data.schemeId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.schemeTitle is string
+        && data.schemeTitle.size() >= 1
+        && data.schemeTitle.size() <= 160
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 60
+        && isValidAppStatus(data.status)
+        && isValidEligibility(data.eligibilityStatus)
+        && data.notes is string
+        && data.notes.size() <= 600
+        && data.referenceNumber is string
+        && data.referenceNumber.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Users (Private Citizen Profile / PII Isolated to Owner) ----
+    match /users/{userId} {
+      // Allow checking existence without null-dereference while strictly binding path to auth UID
+      allow get: if isOwner(userId)
+        && isValidId(userId)
+        && (resource == null || existing().uid == request.auth.uid);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'preferredLanguage',
+          'age',
+          'annualIncome',
+          'education',
+          'category',
+          'state',
+          'occupation',
+          'gender',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && existing().uid == request.auth.uid;
+
+      // ---- Saved Schemes ----
+      match /savedSchemes/{schemeId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(schemeId)
+          && (resource == null || existing().ownerId == request.auth.uid);
+
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(schemeId)
+          && isValidSavedScheme(incoming(), userId, schemeId)
+          && incoming().savedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(schemeId)
+          && isValidSavedScheme(incoming(), userId, schemeId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().schemeId == existing().schemeId
+          && incoming().savedAt == existing().savedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['eligibilityResult', 'schemeTitle', 'category']);
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(schemeId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // ---- Tracked Applications ----
+      match /applications/{applicationId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(applicationId)
+          && (resource == null || existing().ownerId == request.auth.uid);
+
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(applicationId)
+          && isValidApplication(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(applicationId)
+          && isValidApplication(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().schemeId == existing().schemeId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'notes',
+            'referenceNumber',
+            'eligibilityStatus',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(applicationId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}
