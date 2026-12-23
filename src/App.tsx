@@ -49,7 +49,7 @@ import {
   testConnection,
 } from './lib/firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthModal } from './components/AuthModal';
+import { AuthModal, type OtpSessionPayload } from './components/AuthModal';
 import { EligibilityDrawer } from './components/EligibilityDrawer';
 import { DashboardView } from './components/DashboardView';
 import { SchemesView } from './components/SchemesView';
@@ -83,12 +83,14 @@ function GovConnectApp() {
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [otpToken, setOtpToken] = useState<string | null>(null);
+  const [otpUser, setOtpUser] = useState<OtpSessionPayload['user'] | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [savedSchemes, setSavedSchemes] = useState<SavedSchemeRecord[]>([]);
   const [applications, setApplications] = useState<ApplicationRecord[]>([]);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState<'signin' | 'register'>('signin');
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'register' | 'otp'>('signin');
   const [selectedScheme, setSelectedScheme] = useState<Scheme | null>(null);
   const [schemeFilterCategory, setSchemeFilterCategory] = useState<'all' | SchemeCategory>('all');
   const [schemeInitialQuery, setSchemeInitialQuery] = useState('');
@@ -96,6 +98,9 @@ function GovConnectApp() {
   const [chatOpen, setChatOpen] = useState(false);
   const [chatContextScheme, setChatContextScheme] = useState<Scheme | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+
+  const isSignedIn = Boolean(user || (otpToken && otpUser));
+  const activeEmail = user?.email || otpUser?.email || null;
 
   const t = TRANSLATIONS[language];
 
@@ -113,6 +118,25 @@ function GovConnectApp() {
     }, 3800);
   };
 
+  const otpFetch = async (path: string, init: RequestInit = {}) => {
+    if (!otpToken) throw new Error('Session expired. Please sign in again.');
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${otpToken}`);
+    if (init.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const res = await fetch(path, { ...init, headers });
+    if (res.status === 401) {
+      setOtpToken(null);
+      setOtpUser(null);
+      setUserProfile(null);
+      setSavedSchemes([]);
+      setApplications([]);
+      throw new Error('Your OTP session expired. Please sign in again.');
+    }
+    return res;
+  };
+
   const changeLanguage = (lang: Language) => {
     setLanguage(lang);
     try {
@@ -128,6 +152,23 @@ function GovConnectApp() {
       }).catch(() => {
         // non-blocking preference sync
       });
+    } else if (otpToken && userProfile) {
+      void otpFetch('/api/session/profile', {
+        method: 'PUT',
+        body: JSON.stringify({
+          displayName: userProfile.displayName || otpUser?.displayName || 'Citizen',
+          preferredLanguage: lang,
+          age: userProfile.age,
+          annualIncome: userProfile.annualIncome,
+          education: userProfile.education || '',
+          category: userProfile.category || '',
+          state: userProfile.state || '',
+          occupation: userProfile.occupation || '',
+          gender: userProfile.gender || '',
+        }),
+      }).catch(() => {
+        // non-blocking preference sync
+      });
     }
   };
 
@@ -137,10 +178,13 @@ function GovConnectApp() {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
-      if (!nextUser) {
-        setUserProfile(null);
-        setSavedSchemes([]);
-        setApplications([]);
+      if (nextUser) {
+        setOtpToken(null);
+        setOtpUser(null);
+      } else {
+        setUserProfile((prev) => (prev?.uid.startsWith('otp-') ? prev : null));
+        setSavedSchemes((prev) => (prev.some((s) => s.ownerId.startsWith('otp-')) ? prev : []));
+        setApplications((prev) => (prev.some((a) => a.ownerId.startsWith('otp-')) ? prev : []));
       }
     });
     return unsub;
@@ -212,6 +256,10 @@ function GovConnectApp() {
         setSavedSchemes(items);
       },
       (error) => {
+        if ((error as { code?: string })?.code === 'unavailable') {
+          console.warn('Firestore saved schemes listener temporarily unavailable.');
+          return;
+        }
         handleFirestoreError(error, OperationType.LIST, savedPath);
       },
     );
@@ -232,6 +280,10 @@ function GovConnectApp() {
         setApplications(items);
       },
       (error) => {
+        if ((error as { code?: string })?.code === 'unavailable') {
+          console.warn('Firestore applications listener temporarily unavailable.');
+          return;
+        }
         handleFirestoreError(error, OperationType.LIST, appsPath);
       },
     );
@@ -272,7 +324,56 @@ function GovConnectApp() {
     return user;
   };
 
+  const handleOtpSuccess = (payload: OtpSessionPayload) => {
+    setOtpToken(payload.token);
+    setOtpUser(payload.user);
+    setUserProfile(payload.profile);
+    setSavedSchemes(payload.savedSchemes);
+    setApplications(payload.applications);
+    if (
+      payload.profile.preferredLanguage === 'en' ||
+      payload.profile.preferredLanguage === 'te' ||
+      payload.profile.preferredLanguage === 'hi'
+    ) {
+      setLanguage(payload.profile.preferredLanguage);
+    }
+    setRoute('overview');
+    showToast(`Signed in as ${payload.user.displayName}`);
+  };
+
   const handleSaveScheme = async (scheme: Scheme, result: EligibilityStatus = 'unchecked') => {
+    if (otpToken && otpUser) {
+      const schemeId = sanitizeId(scheme.id, 80);
+      const alreadySaved = savedSchemes.some((s) => s.schemeId === schemeId);
+      try {
+        if (alreadySaved && result === 'unchecked') {
+          const res = await otpFetch(`/api/session/saved/${schemeId}`, { method: 'DELETE' });
+          if (!res.ok) throw new Error('Could not remove saved scheme.');
+          setSavedSchemes((prev) => prev.filter((s) => s.schemeId !== schemeId));
+          showToast(`${t.applications.remove}: ${scheme.title[language]}`);
+        } else {
+          const res = await otpFetch(`/api/session/saved/${schemeId}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              schemeTitle: clampString(scheme.title.en, 160),
+              category: scheme.category,
+              eligibilityResult: result,
+            }),
+          });
+          const data = (await res.json()) as { savedScheme?: SavedSchemeRecord; error?: string };
+          if (!res.ok || !data.savedScheme) throw new Error(data.error || 'Could not save scheme.');
+          setSavedSchemes((prev) => {
+            const rest = prev.filter((s) => s.schemeId !== schemeId);
+            return [...rest, data.savedScheme!];
+          });
+          showToast(`${t.schemesPage.saved}: ${scheme.title[language]}`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t.common.error, 'error');
+      }
+      return;
+    }
+
     const activeUser = await ensureUserDocBeforeWrite();
     if (!activeUser) return;
     const schemeId = sanitizeId(scheme.id, 80);
@@ -307,8 +408,19 @@ function GovConnectApp() {
   };
 
   const handleRemoveSaved = async (schemeId: string) => {
-    if (!user) return;
     const safeId = sanitizeId(schemeId, 80);
+    if (otpToken && otpUser) {
+      try {
+        const res = await otpFetch(`/api/session/saved/${safeId}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Could not remove saved scheme.');
+        setSavedSchemes((prev) => prev.filter((s) => s.schemeId !== safeId));
+        showToast(t.applications.remove);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t.common.error, 'error');
+      }
+      return;
+    }
+    if (!user) return;
     const path = `users/${user.uid}/savedSchemes/${safeId}`;
     try {
       await deleteDoc(doc(db, path));
@@ -322,15 +434,42 @@ function GovConnectApp() {
     scheme: Scheme,
     eligibilityResult: EligibilityStatus,
   ) => {
-    const activeUser = await ensureUserDocBeforeWrite();
-    if (!activeUser) return;
-
     const existing = applications.find((a) => a.schemeId === scheme.id);
     if (existing) {
       setSelectedScheme(null);
       setRoute('applications');
       return;
     }
+
+    if (otpToken && otpUser) {
+      const appId = sanitizeId(`app-${scheme.id}`, 80);
+      try {
+        const res = await otpFetch(`/api/session/applications/${appId}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            schemeId: sanitizeId(scheme.id, 80),
+            schemeTitle: clampString(scheme.title.en, 160),
+            category: scheme.category,
+            status: 'not_started',
+            eligibilityStatus: eligibilityResult,
+            notes: '',
+            referenceNumber: '',
+          }),
+        });
+        const data = (await res.json()) as { application?: ApplicationRecord; error?: string };
+        if (!res.ok || !data.application) throw new Error(data.error || 'Could not track application.');
+        setApplications((prev) => [...prev.filter((a) => a.id !== appId), data.application!]);
+        setSelectedScheme(null);
+        setRoute('applications');
+        showToast(`${t.checker.trackApplication}: ${scheme.title[language]}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t.common.error, 'error');
+      }
+      return;
+    }
+
+    const activeUser = await ensureUserDocBeforeWrite();
+    if (!activeUser) return;
 
     const appId = sanitizeId(`app-${scheme.id}`, 80);
     const path = `users/${activeUser.uid}/applications/${appId}`;
@@ -359,12 +498,32 @@ function GovConnectApp() {
     appId: string,
     payload: { status: ApplicationStatus; referenceNumber: string; notes: string },
   ) => {
+    const safeId = sanitizeId(appId, 80);
+    if (otpToken && otpUser) {
+      try {
+        const res = await otpFetch(`/api/session/applications/${safeId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: payload.status,
+            referenceNumber: clampString(payload.referenceNumber, 80),
+            notes: clampString(payload.notes, 600),
+          }),
+        });
+        const data = (await res.json()) as { application?: ApplicationRecord; error?: string };
+        if (!res.ok || !data.application) throw new Error(data.error || 'Could not update application.');
+        setApplications((prev) => prev.map((a) => (a.id === safeId ? data.application! : a)));
+        showToast(t.applications.savedToast);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t.common.error, 'error');
+      }
+      return;
+    }
+
     if (!user) return;
     if (!user.emailVerified) {
       showToast(t.auth.verifyEmailBanner, 'error');
       return;
     }
-    const safeId = sanitizeId(appId, 80);
     const path = `users/${user.uid}/applications/${safeId}`;
     try {
       await updateDoc(doc(db, path), {
@@ -380,8 +539,20 @@ function GovConnectApp() {
   };
 
   const handleDeleteApplication = async (appId: string) => {
-    if (!user) return;
     const safeId = sanitizeId(appId, 80);
+    if (otpToken && otpUser) {
+      try {
+        const res = await otpFetch(`/api/session/applications/${safeId}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Could not delete application.');
+        setApplications((prev) => prev.filter((a) => a.id !== safeId));
+        showToast(t.applications.remove);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t.common.error, 'error');
+      }
+      return;
+    }
+
+    if (!user) return;
     const path = `users/${user.uid}/applications/${safeId}`;
     try {
       await deleteDoc(doc(db, path));
@@ -402,6 +573,36 @@ function GovConnectApp() {
     occupation: string;
     gender: string;
   }) => {
+    if (otpToken && otpUser) {
+      try {
+        const res = await otpFetch('/api/session/profile', {
+          method: 'PUT',
+          body: JSON.stringify({
+            displayName: clampString(data.displayName, 100),
+            preferredLanguage: data.preferredLanguage,
+            age: data.age !== undefined ? Math.min(120, Math.max(0, data.age)) : undefined,
+            annualIncome:
+              data.annualIncome !== undefined
+                ? Math.min(100000000, Math.max(0, data.annualIncome))
+                : undefined,
+            education: clampString(data.education, 80),
+            category: clampString(data.category, 60),
+            state: clampString(data.state, 80),
+            occupation: clampString(data.occupation, 80),
+            gender: clampString(data.gender, 40),
+          }),
+        });
+        const result = (await res.json()) as { profile?: UserProfile; error?: string };
+        if (!res.ok || !result.profile) throw new Error(result.error || 'Could not save profile.');
+        setUserProfile(result.profile);
+        setOtpUser((prev) => (prev ? { ...prev, displayName: result.profile!.displayName } : prev));
+        showToast(t.profile.savedSuccess);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t.common.error, 'error');
+      }
+      return;
+    }
+
     const activeUser = await ensureUserDocBeforeWrite();
     if (!activeUser) return;
     const path = `users/${activeUser.uid}`;
@@ -465,7 +666,23 @@ function GovConnectApp() {
 
   const handleLogout = async () => {
     try {
-      await signOut(auth);
+      if (otpToken) {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${otpToken}` },
+        }).catch(() => {});
+        setOtpToken(null);
+        setOtpUser(null);
+        setUserProfile(null);
+        setSavedSchemes([]);
+        setApplications([]);
+      }
+      if (user) {
+        await signOut(auth);
+      }
+      setChatContextScheme(null);
+      setChatOpen(false);
+      setSelectedScheme(null);
       setRoute('overview');
     } catch (err) {
       showToast(err instanceof Error ? err.message : t.common.error, 'error');
@@ -559,7 +776,7 @@ function GovConnectApp() {
               ))}
             </div>
 
-            {user ? (
+            {isSignedIn ? (
               <button
                 type="button"
                 onClick={() => void handleLogout()}
@@ -613,7 +830,7 @@ function GovConnectApp() {
               </button>
             ))}
             <div className="pt-2 border-t border-[#E9EEF5]">
-              {user ? (
+              {isSignedIn ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -662,6 +879,27 @@ function GovConnectApp() {
         </div>
       )}
 
+      {/* Subtle Demo OTP Mode notice */}
+      {!user && otpToken && otpUser && (
+        <div className="bg-[#EFF8F8] border-b border-[#CBE6E6]">
+          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#095C60]">
+            <span>
+              Signed in as <strong>{otpUser.displayName}</strong> ({otpUser.email}) via On-Screen OTP (Demo Mode).
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthModalMode('signin');
+                setAuthModalOpen(true);
+              }}
+              className="font-semibold underline underline-offset-2 whitespace-nowrap"
+            >
+              Switch to Google for cloud sync
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
       <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
         {route === 'overview' && (
@@ -671,7 +909,7 @@ function GovConnectApp() {
             schemes={SCHEMES_CATALOG}
             savedSchemes={savedSchemes}
             applications={applications}
-            isSignedIn={Boolean(user)}
+            isSignedIn={isSignedIn}
             onQuickSearch={(q) => {
               setSchemeInitialQuery(q);
               setSchemeFilterCategory('all');
@@ -733,7 +971,7 @@ function GovConnectApp() {
           <ApplicationsView
             language={language}
             t={t}
-            isSignedIn={Boolean(user)}
+            isSignedIn={isSignedIn}
             schemes={SCHEMES_CATALOG}
             applications={applications}
             savedSchemes={savedSchemes}
@@ -753,9 +991,9 @@ function GovConnectApp() {
           <ProfileView
             language={language}
             t={t}
-            userEmail={user?.email || null}
+            userEmail={activeEmail}
             userProfile={userProfile}
-            isSignedIn={Boolean(user)}
+            isSignedIn={isSignedIn}
             onLanguageChange={changeLanguage}
             onOpenAuth={() => {
               setAuthModalMode('signin');
@@ -860,9 +1098,14 @@ function GovConnectApp() {
       <AuthModal
         open={authModalOpen}
         initialMode={authModalMode}
+        language={language}
         t={t}
         onClose={() => setAuthModalOpen(false)}
-        onSuccess={() => showToast(t.nav.overview)}
+        onSuccess={() => {
+          setRoute('overview');
+          showToast(t.nav.overview);
+        }}
+        onOtpSuccess={handleOtpSuccess}
       />
     </div>
   );

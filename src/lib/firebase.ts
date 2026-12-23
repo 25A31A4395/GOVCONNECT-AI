@@ -1,12 +1,22 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { browserLocalPersistence, getAuth, GoogleAuthProvider, setPersistence } from 'firebase/auth';
+import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = initializeFirestore(
+  app,
+  {
+    experimentalForceLongPolling: true,
+    ignoreUndefinedProperties: true,
+  },
+  firebaseConfig.firestoreDatabaseId,
+);
 export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.warn('Could not set local auth persistence:', err);
+});
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -63,17 +73,35 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<boolean> {
+  if (
+    !firebaseConfig.projectId ||
+    !firebaseConfig.apiKey ||
+    !firebaseConfig.firestoreDatabaseId
+  ) {
+    console.error('Firebase configuration is missing required fields.');
+    return false;
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const code = (error as { code?: string })?.code || '';
+    const message = error instanceof Error ? error.message : String(error);
+    // Permission denied confirms the backend responded and security rules are active.
+    if (code === 'permission-denied' || message.toLowerCase().includes('permission')) {
+      return true;
+    }
+    if (code === 'unavailable' || message.includes('the client is offline')) {
+      console.warn('Firestore backend is temporarily unreachable; continuing in offline/retry mode.');
       return false;
     }
-    // Permission denied simply indicates the security rule closed test/connection,
-    // which still confirms connectivity to Firestore.
-    return true;
+    console.warn('Firestore connectivity check returned:', message);
+    return false;
   }
 }
 

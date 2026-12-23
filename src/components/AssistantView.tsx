@@ -110,7 +110,7 @@ export function AssistantView({
                         onClick={() => void chat.retryLast()}
                         className="underline font-semibold"
                       >
-                        Retry
+                        {language === 'te' ? 'మళ్లీ ప్రయత్నించండి' : language === 'hi' ? 'पुनः प्रयास करें' : 'Retry'}
                       </button>
                     </div>
                   )}

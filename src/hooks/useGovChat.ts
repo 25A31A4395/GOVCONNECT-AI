@@ -73,6 +73,8 @@ export function useGovChat({
   const [listening, setListening] = useState(false);
   const [voiceError, setVoiceError] = useState('');
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const inFlightRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
   const lastLangRef = useRef<Language>(language);
   const lastUserPromptRef = useRef<string>('');
   const messagesRef = useRef<ChatMessage[]>(messages);
@@ -101,20 +103,25 @@ export function useGovChat({
   useEffect(() => {
     return () => {
       recognitionRef.current?.stop();
+      abortRef.current?.abort();
     };
   }, []);
 
   const sendMessage = useCallback(
     async (textToSend: string, activeSchemeId?: string) => {
       const trimmed = textToSend.trim();
-      if (!trimmed || loading) return;
+      if (!trimmed || inFlightRef.current) return;
 
+      inFlightRef.current = true;
       lastUserPromptRef.current = trimmed;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
 
       const userMsg: ChatMessage = {
         id: `u-${Date.now()}`,
         role: 'user',
-        text: trimmed,
+        text: trimmed.slice(0, 2900),
         timestamp: Date.now(),
       };
 
@@ -122,8 +129,8 @@ export function useGovChat({
         ...messagesRef.current.filter((m) => m.id !== 'greeting' && !m.error),
         userMsg,
       ]
-        .slice(-8)
-        .map((m) => ({ role: m.role, text: m.text }));
+        .slice(-10)
+        .map((m) => ({ role: m.role, text: m.text.slice(0, 3500) }));
 
       setMessages((prev) => [...prev, userMsg]);
       setInput('');
@@ -132,27 +139,28 @@ export function useGovChat({
 
       try {
         const compactSchemes = schemes.map((s) => ({
-          id: s.id,
-          title: s.title[language],
-          category: t.categories[s.category],
-          summary: s.summary[language],
+          id: s.id.slice(0, 100),
+          title: s.title[language].slice(0, 220),
+          category: t.categories[s.category].slice(0, 80),
+          summary: s.summary[language].slice(0, 900),
           minAge: s.criteria.minAge,
           maxAge: s.criteria.maxAge,
           maxIncome: s.criteria.maxIncome,
           educationLevel: s.criteria.educationRequired,
           targetGroups: s.criteria.targetCategories,
-          documents: s.requiredDocuments[language].slice(0, 6),
+          documents: s.requiredDocuments[language].slice(0, 6).map((d) => d.slice(0, 180)),
           isDemonstration: true,
         }));
 
         const res = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
-            message: trimmed,
+            message: trimmed.slice(0, 2900),
             language,
             history: nextHistory,
-            activeSchemeId,
+            activeSchemeId: activeSchemeId?.slice(0, 100),
             userProfile: userProfile
               ? {
                   age: userProfile.age,
@@ -168,16 +176,26 @@ export function useGovChat({
           }),
         });
 
-        const data = (await res.json()) as {
+        let data: {
           reply?: string;
           recommendedSchemeIds?: string[];
           disclaimerNote?: string;
           suggestedFollowUps?: string[];
           error?: string;
-        };
+        } = {};
+
+        try {
+          data = await res.json();
+        } catch {
+          throw new Error(t.assistant.retryHint);
+        }
 
         if (!res.ok) {
           throw new Error(data.error || t.assistant.retryHint);
+        }
+
+        if (!data.reply || !data.reply.trim()) {
+          throw new Error(t.assistant.retryHint);
         }
 
         setMessages((prev) => [
@@ -193,29 +211,39 @@ export function useGovChat({
           },
         ]);
       } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : t.assistant.retryHint;
         setMessages((prev) => [
           ...prev,
           {
             id: `err-${Date.now()}`,
             role: 'assistant',
-            text: err instanceof Error ? err.message : t.assistant.retryHint,
+            text: message,
             error: true,
             timestamp: Date.now(),
           },
         ]);
       } finally {
-        setLoading(false);
+        if (abortRef.current === controller) {
+          inFlightRef.current = false;
+          setLoading(false);
+        }
       }
     },
-    [language, loading, schemes, t, userProfile],
+    [language, schemes, t, userProfile],
   );
 
   const retryLast = useCallback(
     async (activeSchemeId?: string) => {
-      if (!lastUserPromptRef.current || loading) return;
+      if (!lastUserPromptRef.current || inFlightRef.current) return;
       await sendMessage(lastUserPromptRef.current, activeSchemeId);
     },
-    [loading, sendMessage],
+    [sendMessage],
   );
 
   const toggleVoice = useCallback(
@@ -290,6 +318,13 @@ export function useGovChat({
   );
 
   const clearChat = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    inFlightRef.current = false;
+    lastUserPromptRef.current = '';
+    recognitionRef.current?.stop();
+    setListening(false);
+    setLoading(false);
     setMessages([
       {
         id: 'greeting',
